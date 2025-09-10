@@ -1,0 +1,219 @@
+"use client";
+import React, { useState } from "react";
+import Image from "next/image";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { FaEnvelope, FaPhone, FaGoogle, FaApple } from "react-icons/fa";
+import { signInWithPopup, GoogleAuthProvider } from "firebase/auth";
+import { auth, provider, appleProvider } from "../../../../public/firebase";
+import { apiHelper } from "@/services";
+import { toast } from "react-toastify";
+import { useDispatch } from "react-redux";
+import { setLogin } from "@/redux/slices/userSlice";
+import { requestFirebaseNotificationPermission } from "../../../../public/notificationService"; 
+
+type ProviderType = "google" | "apple";
+
+// Safely extract { token, data } no matter how the backend wraps it
+function unwrapAuthResponse(raw: any) {
+  // axios -> response.data
+  const d = raw?.data ?? raw;
+
+  // your sample looked like: { statusCode, response: { data: { token, data }}, ... }
+  const maybeWrapped = d?.response?.data;
+  const token = maybeWrapped?.token ?? d?.token;
+  const userData = maybeWrapped?.data ?? d?.data;
+
+  return { token, userData, root: d };
+}
+
+const PreLogin: React.FC = () => {
+  const router = useRouter();
+  const dispatch = useDispatch();
+
+  const [loading, setLoading] = useState<"" | ProviderType>("");
+
+  const handleEmailLogin = () => router.push("/auth/login");
+  const handlePhoneLogin = () => router.push("/auth/login-with-phone");
+
+  const handleSocialSignIn = async (
+    providerType: ProviderType,
+    providerInstance: any
+  ) => {
+    if (loading) return;
+    setLoading(providerType);
+
+    try {
+      const result = await signInWithPopup(auth, providerInstance);
+      const user = result.user;
+
+      const firebaseIdToken = await user.getIdToken(true); 
+
+      let googleAccessToken: string | null = null;
+      let googleIdToken: string | null = null;
+      if (providerType === "google") {
+        const cred = GoogleAuthProvider.credentialFromResult(result);
+        googleAccessToken = cred?.accessToken ?? null;
+        googleIdToken = cred?.idToken ?? null;
+      }
+
+      let fcmToken: string | null = null;
+      try {
+        fcmToken = await requestFirebaseNotificationPermission();
+      } catch (e) {
+        console.warn("FCM token not available:", e);
+      }
+
+      const headers = { Authorization: `Bearer ${firebaseIdToken}` };
+
+      const body = {
+        access_token: '1234',
+        provider: providerType,
+        device_type: "ios",
+        device_token: fcmToken,
+        email: user.email,
+        first_name: user.displayName?.split(" ")[0] || "",
+        last_name: user.displayName?.split(" ")[1] || "",
+        role: "Business",
+        social_token: firebaseIdToken,
+      };
+
+      const { response, error } = await apiHelper(
+        "POST",
+        "auth/social-login", // keep as-is if your apiHelper adds baseURL
+        {},
+        body
+      );
+
+      if (response) {
+        const {
+          token: backendToken,
+          userData,
+          root,
+        } = unwrapAuthResponse(response);
+
+        if (!backendToken || !userData) {
+          console.error("Unexpected backend shape:", root);
+          toast.error("API Error: Unexpected backend response shape");
+          setLoading("");
+          return;
+        }
+
+        dispatch(setLogin({ user: userData, token: backendToken }));
+        localStorage.setItem("authToken", backendToken); // backend token for your API
+        localStorage.setItem("firebaseIdToken", firebaseIdToken); // optional, for debugging/secondary calls
+        localStorage.setItem("userEmail", user.email ?? "");
+        localStorage.setItem("isLoggedIn", "true");
+
+        toast.success(`Welcome ${user.displayName || "User"}!`);
+
+        const isCompleted =
+          userData?.is_profile_complete ??
+          userData?.isCompleted ??
+          userData?.isCompleted === true;
+
+        router.push(isCompleted ? "/home" : "/create-profile");
+        return;
+      }
+
+      // No response → show error message from apiHelper/axios
+      const serverMsg =
+        error?.response?.data?.message ||
+        error?.response?.data?.error ||
+        error?.message ||
+        "Unknown backend error";
+      toast.error(`API Error: ${serverMsg}`);
+      console.error("API error:", error?.response?.data || error);
+    } catch (err: any) {
+      // Popup / Firebase failures
+      const msg =
+        providerType === "google"
+          ? `Google Sign-In Failed: ${err?.code || err?.message || "unknown"}`
+          : `Apple Sign-In Failed: ${err?.code || err?.message || "unknown"}`;
+      toast.error(msg);
+      console.error("Firebase Sign-In Error:", err);
+    } finally {
+      setLoading("");
+    }
+  };
+
+  const handleGoogleSignIn = () =>
+    !loading && handleSocialSignIn("google", provider);
+  const handleAppleSignIn = () =>
+    !loading && handleSocialSignIn("apple", appleProvider);
+
+  return (
+    <div
+      className="min-h-screen flex flex-col justify-center items-center bg-cover bg-center text-white"
+      style={{
+        backgroundImage: "url(/images/bg-nilac.jpg)",
+        backdropFilter: "blur(4px)",
+      }}
+    >
+      <div className="text-center mb-4">
+        <Image
+          src="/images/nilac-logo.png"
+          alt="nilac-logo"
+          className="mb-8"
+          width={250}
+          height={120}
+        />
+        <h1 className="text-2xl font-bold mt-5">Social Login</h1>
+      </div>
+
+      <div className="flex flex-col gap-4 w-full max-w-md px-4 sm:px-6">
+        <button
+          onClick={handleEmailLogin}
+          className="bg-[#FF5600] text-white rounded-3xl py-3 flex items-center justify-center gap-2 shadow-lg w-full text-lg disabled:opacity-60"
+          disabled={!!loading}
+        >
+          <FaEnvelope /> Sign in With Email
+        </button>
+
+        <button
+          onClick={handlePhoneLogin}
+          className="bg-[#DE4B00] text-white rounded-3xl py-3 flex items-center justify-center gap-2 shadow-lg w-full text-lg disabled:opacity-60"
+          disabled={!!loading}
+        >
+          <FaPhone /> Sign in With Phone
+        </button>
+
+        <button
+          onClick={handleGoogleSignIn}
+          className="bg-[#EA4335] text-white rounded-3xl py-3 flex items-center justify-center gap-2 shadow-lg w-full text-lg disabled:opacity-60"
+          disabled={loading === "google"}
+        >
+          <FaGoogle />
+          {loading === "google" ? "Signing in..." : "Sign in With Google"}
+        </button>
+
+        <button
+          onClick={handleAppleSignIn}
+          className="bg-[#FFFFFF] text-black rounded-3xl py-3 flex items-center justify-center gap-2 shadow-lg w-full text-lg disabled:opacity-60"
+          disabled={loading === "apple"}
+        >
+          <FaApple />
+          {loading === "apple" ? "Signing in..." : "Sign in With Apple"}
+        </button>
+      </div>
+
+      <div className="absolute inset-x-0 bottom-4 pb-safe text-center w-full">
+        <p>By Signing Up You Agree To Our</p>
+        <p className="space-x-4 flex justify-center">
+          <Link href="/terms-before-login" className="text-[#FF5600] underline">
+            Terms & Conditions
+          </Link>
+          <Link href="">& </Link>
+          <Link
+            href="/privacy-before-login"
+            className="text-[#FF5600] underline"
+          >
+            Privacy Policy
+          </Link>
+        </p>
+      </div>
+    </div>
+  );
+};
+
+export default PreLogin;
